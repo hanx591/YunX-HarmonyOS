@@ -10,11 +10,12 @@
  */
 
 import { promptAction } from '@kit.ArkUI';
-import { pasteboard } from '@kit.BasicServicesKit';
+import { pasteboard, zlib } from '@kit.BasicServicesKit';
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { common, Want, wantConstant } from '@kit.AbilityKit';
 import { DownloadEngine, DownloadTask, TaskStatus } from '../download/DownloadEngine';
 import { SettingsStore } from '../common/SettingsStore';
+import { Log } from '../common/Log';
 import { AppTheme, contentBottomPad, HEADER_CONTENT_HEIGHT, onContentScroll, setTabBarVisible, tabBarMarginBottom } from '../common/SystemBar';
 import { Type, Weight } from '../common/Type';
 import { LineIcon } from '../common/LineIcon';
@@ -987,51 +988,161 @@ export struct DownloadView {
     return dot >= 0 ? name.substring(dot + 1).toLowerCase() : '';
   }
 
-  private mimeTypeOf(name: string): string {
+  /**
+   * 系统文件打开类型：优先用 UTD（官方推荐），不再用容易匹配不到处理器的自造 MIME。
+   * 例如 .hap 的 UTD 是 openharmony.hap，.zip 是 general.zip-archive；
+   * 不能匹配的返回空串，交给系统按 URI 后缀自动推断（禁止传通配 MIME）。
+   */
+  private handoffTypeOf(name: string): string {
     const ext = this.extOf(name);
+    if (ext === 'hap') {
+      return 'openharmony.hap';
+    }
+    if (ext === 'zip') {
+      return 'general.zip-archive';
+    }
     if (ext === 'apk') {
       return 'application/vnd.android.package-archive';
     }
-    if (ext === 'hap') {
-      return 'application/vnd.ohos.hap';
-    }
     if ('|mp4|mkv|avi|mov|flv|wmv|webm|ts|m4v|'.indexOf(`|${ext}|`) >= 0) {
-      return 'video/*';
+      return 'general.video';
     }
     if ('|mp3|flac|wav|aac|ogg|m4a|opus|wma|'.indexOf(`|${ext}|`) >= 0) {
-      return 'audio/*';
+      return 'general.audio';
     }
     if ('|jpg|jpeg|png|gif|webp|bmp|svg|heic|'.indexOf(`|${ext}|`) >= 0) {
-      return 'image/*';
+      return 'general.image';
     }
     if (ext === 'pdf') {
-      return 'application/pdf';
+      return 'com.adobe.pdf';
     }
     if ('|txt|md|log|csv|json|xml|'.indexOf(`|${ext}|`) >= 0) {
-      return 'text/plain';
+      return 'general.plain-text';
     }
-    if (ext === 'zip') {
-      return 'application/zip';
-    }
-    return '*/*';
+    return '';
   }
 
-  /** 调用系统应用打开已下载文件（APK 调用安装器、视频调用播放器等） */
-  private async openWithSystemApp(task: DownloadTask): Promise<void> {
+  /** 标准隐式 Want：拉起系统已注册的文件打开应用（type 为空时不传，让系统按后缀判断） */
+  private async startViewData(ctx: common.UIAbilityContext, uri: string, type: string): Promise<void> {
+    const want: Want = {
+      action: 'ohos.want.action.viewData',
+      uri: uri,
+      flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION | wantConstant.Flags.FLAG_AUTH_WRITE_URI_PERMISSION
+    };
+    if (type.length > 0) {
+      want.type = type;
+    }
+    await ctx.startAbility(want);
+  }
+
+  /** 显式交给系统文件管理器打开文件/目录（含 ZIP/无匹配处理器兜底） */
+  private async openUriInFileManager(ctx: common.UIAbilityContext, uri: string): Promise<boolean> {
     try {
-      const ctx = getContext(this) as common.UIAbilityContext;
-      const uri = fileUri.getUriFromPath(task.savePath);
-      const want: Want = {
+      await ctx.startAbility({
+        bundleName: 'com.huawei.hmos.filemanager',
+        abilityName: 'MainAbility',
         action: 'ohos.want.action.viewData',
         uri: uri,
-        type: this.mimeTypeOf(task.name),
-        flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION | wantConstant.Flags.FLAG_AUTH_WRITE_URI_PERMISSION
-      };
-      await ctx.startAbility(want);
-    } catch (e) {
-      const err = e as Error;
-      promptAction.showToast({ message: `无法打开文件：${err.message}` });
+        flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION | wantConstant.Flags.FLAG_AUTH_WRITE_URI_PERMISSION,
+        parameters: {
+          'fileUri': uri
+        }
+      });
+      return true;
+    } catch (_e) {
+      try {
+        await this.startViewData(ctx, uri, '');
+        return true;
+      } catch (_e2) {
+        return false;
+      }
     }
+  }
+
+  /** 无法用系统应用直接打开 ZIP 时，解压到同名目录并打开文件夹 */
+  private async extractZipAndOpen(ctx: common.UIAbilityContext, task: DownloadTask): Promise<boolean> {
+    const path: string = task.savePath;
+    const slash: number = path.lastIndexOf('/');
+    const dot: number = path.lastIndexOf('.');
+    const siblingDir: string = dot > slash ? path.substring(0, dot) : path;
+    const safeLeaf: string = DownloadEngine.safeName(task.name);
+    const folderName: string = safeLeaf.toLowerCase().endsWith('.zip')
+      ? safeLeaf.substring(0, safeLeaf.length - 4) : safeLeaf;
+    const fallbackDir: string = `${ctx.filesDir}/Unzipped/${folderName}`;
+    const candidates: string[] = [siblingDir];
+    if (fallbackDir !== siblingDir) {
+      candidates.push(fallbackDir);
+    }
+    for (let i: number = 0; i < candidates.length; i++) {
+      const outDir: string = candidates[i];
+      try {
+        if (!fs.accessSync(outDir)) {
+          fs.mkdirSync(outDir, true);
+        }
+        promptAction.showToast({ message: i === 0 ? `正在解压 ${task.name}…` : '正在解压到应用目录…' });
+        await zlib.decompressFile(path, outDir);
+      } catch (e) {
+        const err = e as Error;
+        Log.warn(`解压 ${task.name} 失败（${outDir}）：${err.message}`);
+        continue;
+      }
+      const dirUri: string = fileUri.getUriFromPath(outDir);
+      promptAction.showToast({ message: '解压完成，正在打开文件夹' });
+      if (await this.openUriInFileManager(ctx, dirUri)) {
+        return true;
+      }
+      promptAction.showToast({ message: `已解压到：${outDir}` });
+      return true;
+    }
+    return false;
+  }
+
+  /** 调用系统应用打开已下载文件（安装包走 UTD 文件打开，ZIP 无处理器时自动解压兜底） */
+  private async openWithSystemApp(task: DownloadTask): Promise<void> {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const uri = fileUri.getUriFromPath(task.savePath);
+    const ext = this.extOf(task.name);
+    const type = this.handoffTypeOf(task.name);
+    let lastError = '';
+    try {
+      await this.startViewData(ctx, uri, type);
+      return;
+    } catch (e) {
+      lastError = (e as Error).message;
+    }
+    // HAP 兼容历史 MIME 声明：部分安装器仍按 MIME 注册，UTD 无匹配时再试
+    if (ext === 'hap') {
+      const legacyTypes: string[] = ['application/vnd.huawei.hap', 'application/vnd.ohos.hap'];
+      for (let i: number = 0; i < legacyTypes.length; i++) {
+        if (legacyTypes[i] === type) {
+          continue;
+        }
+        try {
+          await this.startViewData(ctx, uri, legacyTypes[i]);
+          return;
+        } catch (e) {
+          lastError = (e as Error).message;
+        }
+      }
+    }
+    // 允许系统仅按 URI 后缀推断（某些应用未声明显式 type）
+    if (type.length > 0) {
+      try {
+        await this.startViewData(ctx, uri, '');
+        return;
+      } catch (e) {
+        lastError = (e as Error).message;
+      }
+    }
+    // ZIP 没有可用处理应用时，直接在应用内解压并打开目录
+    if (ext === 'zip' && await this.extractZipAndOpen(ctx, task)) {
+      return;
+    }
+    // 最后兜底：显式打开系统文件管理器定位文件
+    if (await this.openUriInFileManager(ctx, uri)) {
+      return;
+    }
+    promptAction.showToast({ message: `无法打开文件：${lastError}` });
   }
 
   /** 打开下载保存目录（系统文件管理器直达下载目录） */
