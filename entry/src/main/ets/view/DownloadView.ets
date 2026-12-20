@@ -640,12 +640,9 @@ export struct DownloadView {
   @Builder
   taskCard(task: DownloadTask) {
     // 对齐百度网盘下载列表：**不要卡片底/描边/阴影**，一行三段
-    //   [多选框] | 文件徽章 | 文件名 / 中间长条进度 / 「大小 状态(或速度)」 | 右侧图标区
+    //   [文件徽章] | 文件名 / 中间长条进度 / 「大小 状态(或速度)」 | [多选圆形选择器 / 右侧图标区]
+    // 多选选择器放行尾（文件名右侧），避免长按进入多选时在行首插入圆形导致文件名整体右移
     Row({ space: 10 }) {
-      if (this.multiSelect) {
-        this.selectCheckBox(task)
-      }
-
       this.statusBadge(task)
 
       Column({ space: 7 }) {
@@ -712,6 +709,11 @@ export struct DownloadView {
           }).catch(() => {});
         }
       })
+
+      // 多选模式：圆形选择器放在文件名右侧（行尾），文件名/徽章位置与普通列表保持一致
+      if (this.multiSelect) {
+        this.selectCheckBox(task)
+      }
 
       // 右侧操作区：32vp 独立点击区 + 6vp 间隔，避免按钮挤成一团。
       if (!this.multiSelect) {
