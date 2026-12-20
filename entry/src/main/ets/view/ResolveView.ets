@@ -271,7 +271,7 @@ export struct ResolveView {
   @Builder
   resultCard() {
     Row({ space: 10 }) {
-      Image(platformLogo(this.parsed === null ? SharePlatform.QUARK : this.parsed.platform))
+      Image(platformLogo(this.currentPlatform()))
         .width(28)
         .height(28)
         .borderRadius(8)
@@ -448,8 +448,9 @@ export struct ResolveView {
           .padding({ left: 13, right: 13, top: 15, bottom: 32 })
           .onChange((value: string) => {
             this.input = value;
-            this.detect(value);
+            // 先清理旧结果再识别当前链接：反序会把 detect 刚设好的平台清回 null（结果卡片图标回落夸克）
             this.dropStaleResult(value);
+            this.detect(value);
           })
         Row({ space: 5 }) {
           LineIcon({ name: 'spark', iconSize: 11, tone: 'muted' })
@@ -759,8 +760,8 @@ export struct ResolveView {
             this.goBackDir();
           })
         }
-        if (this.parsed !== null) {
-          Image(platformLogo(this.parsed.platform))
+        if (this.detail !== null || this.parsed !== null) {
+          Image(platformLogo(this.currentPlatform()))
             .width(28)
             .height(28)
             .borderRadius(7)
@@ -1070,12 +1071,23 @@ export struct ResolveView {
     return platformDisplayName(p);
   }
 
+  /** 当前展示的结果所属平台：已拿到详情时以详情为准，避免输入被改动后图标回落默认夸克 */
+  private currentPlatform(): SharePlatform {
+    if (this.detail !== null) {
+      return this.detail.platform;
+    }
+    if (this.parsed !== null) {
+      return this.parsed.platform;
+    }
+    return SharePlatform.QUARK;
+  }
+
   /** 主标题：只显示网盘名称，简洁大气 */
   private platformTitle(): string {
-    if (this.parsed !== null) {
-      return platformDisplayName(this.parsed.platform);
+    if (this.detail !== null || this.parsed !== null) {
+      return platformDisplayName(this.currentPlatform());
     }
-    return this.detail === null ? '分享文件' : this.detail.title;
+    return '分享文件';
   }
 
   /** 副标题：分享标题 + 当前目录（提取码不再显示，避免和主标题挤在一起） */
@@ -1304,6 +1316,7 @@ export struct ResolveView {
     try {
       const share = ShareLinkParser.parse(this.input);
       if (share !== null) {
+        this.parsed = share;
         share.pwd = this.pwdInput.trim();
         await this.openShare(share);
         return;
@@ -1356,6 +1369,7 @@ export struct ResolveView {
   }
 
   private async openShare(share: ParsedShare): Promise<void> {
+    this.parsed = share;
     const api = PlatformRegistry.apiFor(share.platform);
     if (api === null) {
       this.statusText = `${platformDisplayName(share.platform)}暂未支持直接解析`;

@@ -165,6 +165,8 @@ interface C139CloudData {
   url?: string;
   size?: string | number;
   name?: string;
+  fileName?: string;
+  coName?: string;
   diskSize?: string | number;
   freeDiskSize?: string | number;
   quotaList?: C139QuotaItem[];
@@ -563,8 +565,10 @@ export class C139Api implements NetdiskApi, PersonalDriveApi {
     if (url.length === 0) {
       throw new Error('139 取直链失败：服务端未返回下载地址（可能已过期或文件已删除）');
     }
+    // 分享取链接口通常不含文件名（Android 端同样约定由调用方拿列表 name 覆盖）。
+    // 不能回退成文件 ID：非空 entry.name 会让 ResolveView 误以为拿到了真名，下载任务落成 `Fi-...`。
     const name: string =
-      C139Api.first([C139Api.text(data.fileName), C139Api.text(data.coName), coId]);
+      C139Api.first([C139Api.text(data.fileName), C139Api.text(data.coName)]);
     const entry: DownloadEntry = new DownloadEntry();
     entry.name = name;
     entry.url = url;
@@ -697,7 +701,11 @@ export class C139Api implements NetdiskApi, PersonalDriveApi {
       throw new Error('139 取直链失败：服务端未返回下载地址（可能已过期或文件已删除）');
     }
     const entry: DownloadEntry = new DownloadEntry();
-    entry.name = C139Api.first([C139Api.text(data.name), fileId]);
+    // 同分享取链：响应无文件名时保持空串，由调用方传入列表里的真实文件名；
+    // 不能回退成 fileId，否则任务列表会显示 `Fi-...` 且丢失扩展名。
+    entry.name = C139Api.first([
+      C139Api.text(data.name), C139Api.text(data.fileName), C139Api.text(data.coName)
+    ]);
     entry.url = url;
     entry.size = C139Api.firstNumber([data.size], -1);
     const headers: Record<string, string> = {};
