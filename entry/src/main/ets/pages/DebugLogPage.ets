@@ -288,11 +288,12 @@ struct DebugLogPage {
         promptAction.showToast({ message: '已取消导出' });
         return;
       }
-      const file = fs.openSync(uris[0], fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      const content: string = this.buildExportText();
+      const file: fs.File = await fs.open(uris[0], fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
       try {
-        fs.writeSync(file.fd, this.buildExportText());
+        await fs.write(file.fd, content);
       } finally {
-        fs.closeSync(file);
+        await fs.close(file);
       }
       promptAction.showToast({ message: '日志已导出' });
       Log.info('调试日志已导出');
