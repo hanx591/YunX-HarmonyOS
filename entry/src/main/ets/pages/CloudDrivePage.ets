@@ -425,7 +425,8 @@ struct CloudDrivePage {
         .width(30)
         .height(30)
         .padding(0)
-        .backgroundColor(AppTheme.brandTint(this.isDark))
+        // 下载与重命名/删除统一为无背景图标按钮，避免只有下载按钮带底色
+        .backgroundColor(Color.Transparent)
         .borderRadius(9)
         .accessibilityText('下载文件')
         .onClick(() => {
