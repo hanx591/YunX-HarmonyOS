@@ -836,19 +836,14 @@ export struct ResolveView {
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
+                .onClick(() => {
+                  // 文件夹直接点名称区域打开；文件没有行点击行为，下载仍走右侧按钮
+                  if (item.isDir) {
+                    this.openDir(item);
+                  }
+                })
 
-                if (item.isDir) {
-                  Button('打开')
-                    .fontSize(Type.cap)
-                    .height(28)
-                    .padding({ left: 12, right: 12 })
-                    .backgroundColor(AppTheme.chipBg(this.isDark))
-                    .fontColor(AppTheme.textPrimary(this.isDark))
-                    .borderRadius(8)
-                    .onClick(() => {
-                      this.openDir(item);
-                    })
-                } else {
+                if (!item.isDir) {
                   Button('下载')
                     .fontSize(Type.cap)
                     .height(28)

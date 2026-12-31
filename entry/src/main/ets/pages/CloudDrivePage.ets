@@ -417,20 +417,8 @@ struct CloudDrivePage {
         }
       })
 
-      if (item.isDir) {
-        Button() {
-          LineIcon({ name: 'arrow', iconSize: 16, tone: 'brand' })
-        }
-        .width(30)
-        .height(30)
-        .padding(0)
-        .accessibilityText('打开文件夹')
-        .backgroundColor(Color.Transparent)
-        .borderRadius(9)
-        .onClick(() => {
-          this.openDir(item);
-        })
-      } else {
+      // 文件夹直接点名称列进入，不再保留行尾「打开」箭头；文件仍保留下载按钮
+      if (!item.isDir) {
         Button() {
           LineIcon({ name: 'download', iconSize: 16, tone: 'brand' })
         }
