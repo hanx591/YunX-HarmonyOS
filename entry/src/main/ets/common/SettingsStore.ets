@@ -145,6 +145,21 @@ export class SettingsStore {
     AppStorage.setOrCreate('accountVersion', v);
   }
 
+  /** 静默更新视频平台 Cookie（导入认证备份时批量写入，最后一次统一通知） */
+  updateVideoCookieQuiet(platform: VideoPlatform, cookie: string): void {
+    if (this.store === null) {
+      return;
+    }
+    this.store.putSync(`video.${platform}.cookie`, cookie);
+    this.store.flush();
+  }
+
+  /** 手动通知账号数据已变化（批量导入认证备份后调用一次） */
+  bumpAccountVersion(): void {
+    const v = (AppStorage.get<number>('accountVersion') ?? 0) + 1;
+    AppStorage.setOrCreate('accountVersion', v);
+  }
+
   /** 通用字符串读写，供下载任务表等模块使用 */
   getString(key: string, def: string): string {
     if (this.store === null) {
