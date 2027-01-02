@@ -17,7 +17,7 @@ import { DownloadEngine } from '../download/DownloadEngine';
 import { DownloadEntry, ShareDetail, ShareFile } from '../model/ShareModels';
 import { ParsedShare, platformDisplayName, platformLogo, SharePlatform } from '../model/Platform';
 import { ShareLinkParser } from '../network/ShareLinkParser';
-import { VideoMedia, VideoResult } from '../platform/NetdiskApi';
+import { NetdiskApi, VideoMedia, VideoResult } from '../platform/NetdiskApi';
 import { PlatformRegistry } from '../platform/PlatformRegistry';
 import { VideoRegistry } from '../platform/video/VideoRegistry';
 import { LoginSheet } from './LoginSheet';
@@ -62,7 +62,7 @@ export struct ResolveView {
   @State needLogin: boolean = false;
   @State cardAppeared: boolean = false;
   /** 解析结果弹窗开关 */
-  @State showFiles: boolean = false;
+  @State @Watch('onFilesVisibilityChange') showFiles: boolean = false;
   /** 书签与历史记录弹窗开关 */
   @State showBookmarks: boolean = false;
   @State bookmarks: BookmarkItem[] = [];
@@ -82,16 +82,47 @@ export struct ResolveView {
   @State showXunleiWeb: boolean = false;
   @State xunleiWebUrl: string = '';
   @State xunleiWebShareId: string = '';
-  /** 解析文件列表：长按文件进入多选下载 */
-  @State fileMultiSelect: boolean = false;
+  /** 解析文件列表：长按文件/文件夹进入多选下载 */
+  @StorageLink('resolveFilesMultiSelect') @Watch('onResolveMultiSelectChange')
+  fileMultiSelect: boolean = false;
+  @StorageLink('resolveBackRequest') @Watch('onResolveBackRequest')
+  resolveBackRequest: number = 0;
   @State selectedFileIds: string[] = [];
   private fileSelectGuardUntil: number = 0;
 
   aboutToAppear(): void {
+    AppStorage.setOrCreate('resolveFilesOpen', this.showFiles);
+    AppStorage.setOrCreate('resolveFilesMultiSelect', this.fileMultiSelect);
     this.autoDetectClipboard();
     animateTo({ duration: 300, curve: Curve.EaseOut }, () => {
       this.cardAppeared = true;
     });
+  }
+
+  onFilesVisibilityChange(): void {
+    AppStorage.setOrCreate('resolveFilesOpen', this.showFiles);
+  }
+
+  onResolveMultiSelectChange(): void {
+    if (!this.fileMultiSelect) {
+      this.selectedFileIds = [];
+    }
+  }
+
+  /** Index 页收到系统返回：多选由 Index 直接取消；这里处理返回上一级目录 / 关闭文件列表 */
+  onResolveBackRequest(): void {
+    if (!this.showFiles) {
+      return;
+    }
+    if (this.fileMultiSelect) {
+      this.exitFileMultiSelect();
+      return;
+    }
+    if (this.dirStack.length > 0) {
+      this.goBackDir();
+      return;
+    }
+    this.closeFilesSheet();
   }
 
   build() {
@@ -750,7 +781,7 @@ export struct ResolveView {
 
   /** 解析结果弹窗：半屏，大号网盘标题 + 拉开间距的目录路径 + 紧凑文件列表 */
   @Builder
-  fileSelectMark(selected: boolean) {
+  fileSelectMark(fid: string, selected: boolean) {
     Column() {
       if (selected) {
         Column() {
@@ -774,6 +805,12 @@ export struct ResolveView {
     .width(24)
     .height(24)
     .justifyContent(FlexAlign.Center)
+    .onClick(() => {
+      if (Date.now() < this.fileSelectGuardUntil) {
+        return;
+      }
+      this.toggleFileSelect(fid);
+    })
   }
 
   @Builder
@@ -866,9 +903,7 @@ export struct ResolveView {
         .backgroundColor(AppTheme.chipBg(this.isDark))
         .borderRadius(9)
         .onClick(() => {
-          this.exitFileMultiSelect();
-          this.filesSheetClosing = true;
-          this.showFiles = false;
+          this.closeFilesSheet();
         })
       }
       .width('100%')
@@ -930,17 +965,19 @@ export struct ResolveView {
                   if (Date.now() < this.fileSelectGuardUntil) {
                     return;
                   }
-                  // 文件夹直接点名称区域打开；多选状态下禁止进目录，避免误触
-                  if (item.isDir && !this.fileMultiSelect) {
+                  if (this.fileMultiSelect) {
+                    this.toggleFileSelect(item.fid);
+                    return;
+                  }
+                  // 文件名 / 副标题整列都可以点击；文件夹打开目录
+                  if (item.isDir) {
                     this.openDir(item);
                   }
                 })
 
                 if (this.fileMultiSelect) {
-                  if (!item.isDir) {
-                    this.fileSelectMark(this.isFileSelected(item.fid))
-                  }
-                } else if (!item.isDir) {
+                  this.fileSelectMark(item.fid, this.isFileSelected(item.fid))
+                } else {
                   Button('下载')
                     .fontSize(Type.cap)
                     .height(28)
@@ -949,28 +986,20 @@ export struct ResolveView {
                     .fontColor(Color.White)
                     .borderRadius(8)
                     .onClick(() => {
-                      this.downloadFile(item);
+                      if (item.isDir) {
+                        this.downloadFolder(item);
+                      } else {
+                        this.downloadFile(item);
+                      }
                     })
                 }
               }
               .width('100%')
               .padding({ left: 24, right: 24, top: 9, bottom: 9 })
-              .opacity(this.fileMultiSelect && item.isDir ? 0.45 : 1)
-              .onClick(() => {
-                if (Date.now() < this.fileSelectGuardUntil) {
-                  return;
-                }
-                if (this.fileMultiSelect && !item.isDir) {
-                  this.toggleFileSelect(item.fid);
-                }
-              })
               .gesture(
                 LongPressGesture({ repeat: false })
                   .onAction(() => {
                     this.fileSelectGuardUntil = Date.now() + 350;
-                    if (item.isDir) {
-                      return;
-                    }
                     if (!this.fileMultiSelect) {
                       this.enterFileMultiSelect(item.fid);
                     } else {
@@ -1565,8 +1594,14 @@ export struct ResolveView {
     this.selectedFileIds = [];
   }
 
+  private closeFilesSheet(): void {
+    this.exitFileMultiSelect();
+    this.filesSheetClosing = true;
+    this.showFiles = false;
+  }
+
   private selectableFiles(): ShareFile[] {
-    return this.files.filter((f: ShareFile) => !f.isDir);
+    return this.files;
   }
 
   private allFilesSelected(): boolean {
@@ -1598,6 +1633,88 @@ export struct ResolveView {
     this.selectedFileIds = ids;
   }
 
+  /** 递归展开分享文件夹，收集其中所有普通文件 */
+  private async collectFolderFiles(api: NetdiskApi, dirId: string, depth: number,
+    out: ShareFile[], seen: Map<string, boolean>): Promise<void> {
+    if (this.detail === null || depth > 20) {
+      return;
+    }
+    const key: string = dirId.length > 0 ? dirId : 'root';
+    if (seen.has(key)) {
+      return;
+    }
+    seen.set(key, true);
+    const cookie: string = SettingsStore.get().getCookie(this.detail.platform);
+    const children: ShareFile[] = await api.listDir(this.detail.shareId, this.detail.pwdId, dirId, cookie);
+    for (let i: number = 0; i < children.length; i++) {
+      const child: ShareFile = children[i];
+      if (child.isDir) {
+        await this.collectFolderFiles(api, child.fid, depth + 1, out, seen);
+      } else {
+        out.push(child);
+      }
+    }
+  }
+
+  private async flattenItems(items: ShareFile[]): Promise<ShareFile[]> {
+    const out: ShareFile[] = [];
+    if (this.detail === null) {
+      return out;
+    }
+    const api = PlatformRegistry.apiFor(this.detail.platform);
+    if (api === null) {
+      return out;
+    }
+    const seen: Map<string, boolean> = new Map<string, boolean>();
+    for (let i: number = 0; i < items.length; i++) {
+      const item: ShareFile = items[i];
+      if (item.isDir) {
+        await this.collectFolderFiles(api, item.fid, 1, out, seen);
+      } else {
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  private async downloadFolder(item: ShareFile): Promise<void> {
+    if (this.detail === null || this.busy) {
+      return;
+    }
+    this.busy = true;
+    this.statusText = `正在展开文件夹 ${item.name}…`;
+    this.statusIsError = false;
+    let targets: ShareFile[] = [];
+    try {
+      targets = await this.flattenItems([item]);
+    } catch (e) {
+      this.statusText = `读取文件夹失败：${(e as Error).message}`;
+      this.statusIsError = true;
+      this.busy = false;
+      return;
+    }
+    this.busy = false;
+    this.statusText = '';
+    if (targets.length === 0) {
+      this.toast('文件夹内没有可下载的文件');
+      return;
+    }
+    let ok: number = 0;
+    let failed: number = 0;
+    for (let i: number = 0; i < targets.length; i++) {
+      const success: boolean = await this.downloadFile(targets[i]);
+      if (success) {
+        ok++;
+      } else {
+        failed++;
+      }
+      if (!this.showFiles) {
+        return;
+      }
+    }
+    this.toast(failed === 0 ? `已加入下载队列 ${ok} 项` : `已加入 ${ok} 项，失败 ${failed} 项`);
+  }
+
   private async downloadSelectedFiles(): Promise<void> {
     if (this.detail === null || this.busy || this.selectedFileIds.length === 0) {
       return;
@@ -1605,7 +1722,7 @@ export struct ResolveView {
     const selected: ShareFile[] = [];
     for (let i: number = 0; i < this.files.length; i++) {
       const f: ShareFile = this.files[i];
-      if (!f.isDir && this.isFileSelected(f.fid)) {
+      if (this.isFileSelected(f.fid)) {
         selected.push(f);
       }
     }
@@ -1613,10 +1730,27 @@ export struct ResolveView {
       return;
     }
     this.exitFileMultiSelect();
+    this.busy = true;
+    this.statusText = '正在展开所选文件夹…';
+    let targets: ShareFile[] = [];
+    try {
+      targets = await this.flattenItems(selected);
+    } catch (e) {
+      this.statusText = `读取文件夹失败：${(e as Error).message}`;
+      this.statusIsError = true;
+      this.busy = false;
+      return;
+    }
+    this.busy = false;
+    this.statusText = '';
+    if (targets.length === 0) {
+      this.toast('所选内容里没有可下载的文件');
+      return;
+    }
     let ok: number = 0;
     let failed: number = 0;
-    for (let i: number = 0; i < selected.length; i++) {
-      const success: boolean = await this.downloadFile(selected[i]);
+    for (let i: number = 0; i < targets.length; i++) {
+      const success: boolean = await this.downloadFile(targets[i]);
       if (success) {
         ok++;
       } else {

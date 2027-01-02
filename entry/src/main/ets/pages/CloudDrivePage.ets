@@ -21,7 +21,7 @@ import { FileVisual } from '../common/FileVisual';
 import { DownloadEngine } from '../download/DownloadEngine';
 import { platformDisplayName, platformLogo, SharePlatform } from '../model/Platform';
 import { ShareFile } from '../model/ShareModels';
-import { DriveQuota } from '../platform/PersonalDriveApi';
+import { DriveQuota, PersonalDriveApi } from '../platform/PersonalDriveApi';
 import { PersonalDriveRegistry } from '../platform/PersonalDriveRegistry';
 import { WebDavApi } from '../platform/WebDavApiImpl';
 import { LoginSheet } from '../view/LoginSheet';
@@ -92,6 +92,22 @@ struct CloudDrivePage {
       }
     }
     this.loadCurrentDir();
+  }
+
+  /** 系统返回：多选先取消；子目录返回上一级；根目录交回页面栈返回网盘列表 */
+  onBackPress(): boolean {
+    if (this.showLogin || this.showNewFolder || this.showRename || this.showWebDav) {
+      return false;
+    }
+    if (this.multiSelect) {
+      this.exitMultiSelect();
+      return true;
+    }
+    if (this.crumbs.length > 0) {
+      this.goBackDir();
+      return true;
+    }
+    return false;
   }
 
   build() {
@@ -393,7 +409,7 @@ struct CloudDrivePage {
   }
 
   @Builder
-  fileSelectMark(selected: boolean) {
+  fileSelectMark(fid: string, selected: boolean) {
     Column() {
       if (selected) {
         Column() {
@@ -417,6 +433,12 @@ struct CloudDrivePage {
     .width(24)
     .height(24)
     .justifyContent(FlexAlign.Center)
+    .onClick(() => {
+      if (Date.now() < this.selectGuardUntil) {
+        return;
+      }
+      this.toggleFileSelect(fid);
+    })
   }
 
   @Builder
@@ -498,32 +520,36 @@ struct CloudDrivePage {
         if (Date.now() < this.selectGuardUntil) {
           return;
         }
-        if (item.isDir && !this.multiSelect) {
+        if (this.multiSelect) {
+          this.toggleFileSelect(item.fid);
+          return;
+        }
+        if (item.isDir) {
           this.openDir(item);
         }
       })
 
-      // 多选模式：文件显示选择器，文件夹和操作按钮隐藏；普通模式保持原有操作按钮
+      // 多选模式：文件和文件夹都显示选择器；普通模式保留下载/编辑/删除按钮
       if (this.multiSelect) {
-        if (!item.isDir) {
-          this.fileSelectMark(this.isFileSelected(item.fid))
-        }
+        this.fileSelectMark(item.fid, this.isFileSelected(item.fid))
       } else {
-        if (!item.isDir) {
-          Button() {
-            LineIcon({ name: 'download', iconSize: 16, tone: 'brand' })
-          }
-          .width(30)
-          .height(30)
-          .padding(0)
-          // 下载与重命名/删除统一为无背景图标按钮，避免只有下载按钮带底色
-          .backgroundColor(Color.Transparent)
-          .borderRadius(9)
-          .accessibilityText('下载文件')
-          .onClick(() => {
-            this.downloadPersonalFile(item);
-          })
+        Button() {
+          LineIcon({ name: 'download', iconSize: 16, tone: 'brand' })
         }
+        .width(30)
+        .height(30)
+        .padding(0)
+        // 下载与重命名/删除统一为无背景图标按钮，避免只有下载按钮带底色
+        .backgroundColor(Color.Transparent)
+        .borderRadius(9)
+        .accessibilityText(item.isDir ? '下载文件夹' : '下载文件')
+        .onClick(() => {
+          if (item.isDir) {
+            this.downloadPersonalFolder(item);
+          } else {
+            this.downloadPersonalFile(item);
+          }
+        })
 
         Button() {
           LineIcon({ name: 'edit', iconSize: 15, tone: 'muted' })
@@ -556,22 +582,10 @@ struct CloudDrivePage {
     }
     .width('100%')
     .padding({ left: 14, right: 8, top: 12, bottom: 12 })
-    .opacity(this.multiSelect && item.isDir ? 0.45 : 1)
-    .onClick(() => {
-      if (Date.now() < this.selectGuardUntil) {
-        return;
-      }
-      if (this.multiSelect && !item.isDir) {
-        this.toggleFileSelect(item.fid);
-      }
-    })
     .gesture(
       LongPressGesture({ repeat: false })
         .onAction(() => {
           this.selectGuardUntil = Date.now() + 350;
-          if (item.isDir) {
-            return;
-          }
           if (!this.multiSelect) {
             this.enterMultiSelect(item.fid);
           } else {
@@ -854,7 +868,7 @@ struct CloudDrivePage {
   }
 
   private selectableFiles(): ShareFile[] {
-    return this.filteredFiles().filter((f: ShareFile) => !f.isDir);
+    return this.filteredFiles();
   }
 
   private allFilesSelected(): boolean {
@@ -886,28 +900,50 @@ struct CloudDrivePage {
     this.selectedIds = ids;
   }
 
-  private async downloadSelectedFiles(): Promise<void> {
-    const api = PersonalDriveRegistry.apiFor(this.activePlatform);
-    if (api === null || this.selectedIds.length === 0) {
+  /** 递归展开个人云盘文件夹，收集普通文件 */
+  private async collectPersonalFolder(api: PersonalDriveApi, dirId: string, depth: number,
+    out: ShareFile[], seen: Map<string, boolean>): Promise<void> {
+    if (depth > 20) {
       return;
     }
-    const selected: ShareFile[] = [];
-    for (let i: number = 0; i < this.files.length; i++) {
-      const f: ShareFile = this.files[i];
-      if (!f.isDir && this.isFileSelected(f.fid)) {
-        selected.push(f);
+    const key: string = dirId.length > 0 ? dirId : 'root';
+    if (seen.has(key)) {
+      return;
+    }
+    seen.set(key, true);
+    const cookie: string = SettingsStore.get().getCookie(this.activePlatform);
+    const children: ShareFile[] = await api.listPersonalDir(dirId, cookie);
+    for (let i: number = 0; i < children.length; i++) {
+      const child: ShareFile = children[i];
+      if (child.isDir) {
+        await this.collectPersonalFolder(api, child.fid, depth + 1, out, seen);
+      } else {
+        out.push(child);
       }
     }
-    if (selected.length === 0) {
-      return;
+  }
+
+  private async flattenPersonalItems(api: PersonalDriveApi, items: ShareFile[]): Promise<ShareFile[]> {
+    const out: ShareFile[] = [];
+    const seen: Map<string, boolean> = new Map<string, boolean>();
+    for (let i: number = 0; i < items.length; i++) {
+      const item: ShareFile = items[i];
+      if (item.isDir) {
+        await this.collectPersonalFolder(api, item.fid, 1, out, seen);
+      } else {
+        out.push(item);
+      }
     }
-    this.exitMultiSelect();
+    return out;
+  }
+
+  private async enqueuePersonalFiles(api: PersonalDriveApi, targets: ShareFile[]): Promise<void> {
     const cookie: string = SettingsStore.get().getCookie(this.activePlatform);
-    promptAction.showToast({ message: `正在获取 ${selected.length} 个文件直链…` });
+    promptAction.showToast({ message: `正在获取 ${targets.length} 个文件直链…` });
     let ok: number = 0;
     let failed: number = 0;
-    for (let i: number = 0; i < selected.length; i++) {
-      const item: ShareFile = selected[i];
+    for (let i: number = 0; i < targets.length; i++) {
+      const item: ShareFile = targets[i];
       try {
         const entry = await api.getPersonalDownloadUrl(item.fid, cookie);
         if (entry.size <= 0 && item.size > 0) {
@@ -923,6 +959,53 @@ struct CloudDrivePage {
     promptAction.showToast({
       message: failed === 0 ? `已加入下载队列 ${ok} 项` : `已加入 ${ok} 项，失败 ${failed} 项`
     });
+  }
+
+  private async downloadPersonalFolder(item: ShareFile): Promise<void> {
+    const api = PersonalDriveRegistry.apiFor(this.activePlatform);
+    if (api === null) {
+      return;
+    }
+    promptAction.showToast({ message: `正在展开文件夹 ${item.name}…` });
+    try {
+      const targets: ShareFile[] = await this.flattenPersonalItems(api, [item]);
+      if (targets.length === 0) {
+        promptAction.showToast({ message: '文件夹内没有可下载的文件' });
+        return;
+      }
+      await this.enqueuePersonalFiles(api, targets);
+    } catch (e) {
+      promptAction.showToast({ message: `读取文件夹失败：${(e as Error).message}` });
+    }
+  }
+
+  private async downloadSelectedFiles(): Promise<void> {
+    const api = PersonalDriveRegistry.apiFor(this.activePlatform);
+    if (api === null || this.selectedIds.length === 0) {
+      return;
+    }
+    const selected: ShareFile[] = [];
+    for (let i: number = 0; i < this.files.length; i++) {
+      const f: ShareFile = this.files[i];
+      if (this.isFileSelected(f.fid)) {
+        selected.push(f);
+      }
+    }
+    if (selected.length === 0) {
+      return;
+    }
+    this.exitMultiSelect();
+    promptAction.showToast({ message: '正在展开所选文件夹…' });
+    try {
+      const targets: ShareFile[] = await this.flattenPersonalItems(api, selected);
+      if (targets.length === 0) {
+        promptAction.showToast({ message: '所选内容里没有可下载的文件' });
+        return;
+      }
+      await this.enqueuePersonalFiles(api, targets);
+    } catch (e) {
+      promptAction.showToast({ message: `读取文件夹失败：${(e as Error).message}` });
+    }
   }
 
   private async loadCurrentDir(): Promise<void> {

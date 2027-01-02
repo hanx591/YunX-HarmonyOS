@@ -287,6 +287,15 @@ struct Index {
    * - 底栏已显示时，2 秒内连按两次才交给系统（回桌面），否则只提示一次。
    */
   onBackPress(): boolean {
+    if (this.activeTab === 0 && (AppStorage.get<boolean>('resolveFilesOpen') ?? false)) {
+      if (AppStorage.get<boolean>('resolveFilesMultiSelect') ?? false) {
+        AppStorage.setOrCreate('resolveFilesMultiSelect', false);
+        return true;
+      }
+      AppStorage.setOrCreate('resolveBackRequest',
+        (AppStorage.get<number>('resolveBackRequest') ?? 0) + 1);
+      return true;
+    }
     if (this.activeTab === 1 && (AppStorage.get<boolean>('downloadMultiSelect') ?? false)) {
       AppStorage.setOrCreate('downloadMultiSelect', false);
       setTabBarVisible(true);
