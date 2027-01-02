@@ -242,6 +242,11 @@ export struct ProfileView {
         router.pushUrl({ url: 'pages/CloudDriveListPage' });
       })
       Divider().color(AppTheme.divider(this.isDark)).strokeWidth(1)
+      this.entryRow('shield', 'brand', 0, '备份与恢复',
+        '仅加密保存在本地，不上传服务器；部分账号可能无法恢复', () => {
+          router.pushUrl({ url: 'pages/AuthBackupPage' });
+        })
+      Divider().color(AppTheme.divider(this.isDark)).strokeWidth(1)
       this.entryRow('gear', 'brand', 0, '设置', '外观、下载与剪贴板偏好', () => {
         router.pushUrl({ url: 'pages/SettingsPage' });
       })

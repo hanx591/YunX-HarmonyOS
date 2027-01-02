@@ -59,7 +59,6 @@ struct SettingsPage {
             this.appearanceSection()
             this.downloadSection()
             this.generalSection()
-            this.backupSection()
           }
           .width('100%')
           .padding({ left: 24, right: 24, top: 12, bottom: Math.max(32, this.navBarH + 12) })
@@ -412,55 +411,6 @@ struct SettingsPage {
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 12, bottom: 14 })
-    }
-    .width('100%')
-    .backgroundColor(AppTheme.glassBg(this.isDark))
-    .borderRadius(18)
-    .border({ width: 1, color: AppTheme.glassBorder(this.isDark) })
-    .shadow({ radius: 14, color: AppTheme.glassShadow(this.isDark), offsetY: 3 })
-    .clip(true)
-  }
-
-  // ==================== 认证备份 ====================
-
-  @Builder
-  backupSection() {
-    Text('认证备份')
-      .fontSize(Type.sub)
-      .fontWeight(Weight.medium)
-      .fontColor(AppTheme.textSecondary(this.isDark))
-      .width('100%')
-      .padding({ left: 4, bottom: 8 })
-
-    Column() {
-      Row({ space: 12 }) {
-        Column() {
-          LineIcon({ name: 'shield', iconSize: 18, tone: 'brand' })
-        }
-        .width(38)
-        .height(38)
-        .justifyContent(FlexAlign.Center)
-        .backgroundColor(AppTheme.brandTint(this.isDark))
-        .borderRadius(12)
-
-        Column({ space: 2 }) {
-          Text('导出 / 导入登录状态')
-            .fontSize(Type.body)
-            .fontColor(AppTheme.textPrimary(this.isDark))
-          Text('备份网盘与视频平台的 Cookie / 令牌')
-            .fontSize(Type.cap)
-            .fontColor(AppTheme.textSecondary(this.isDark))
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-
-        LineIcon({ name: 'arrow', iconSize: 16, tone: 'muted' })
-      }
-      .width('100%')
-      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-      .onClick(() => {
-        router.pushUrl({ url: 'pages/AuthBackupPage' });
-      })
     }
     .width('100%')
     .backgroundColor(AppTheme.glassBg(this.isDark))

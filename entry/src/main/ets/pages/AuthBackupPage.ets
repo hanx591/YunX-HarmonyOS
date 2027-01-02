@@ -159,6 +159,10 @@ struct AuthBackupPage {
         .fontSize(Type.cap)
         .fontColor(AppTheme.textSecondary(this.isDark))
         .width('100%')
+      Text('备份仅加密保存在本地，不上传服务器；部分账号可能无法恢复。')
+        .fontSize(Type.cap)
+        .fontColor(AppTheme.textSecondary(this.isDark))
+        .width('100%')
     }
     .width('100%')
     .padding(16)
