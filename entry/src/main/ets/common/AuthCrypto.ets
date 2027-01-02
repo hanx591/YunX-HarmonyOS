@@ -108,8 +108,11 @@ export class AuthCrypto {
       };
       await cipher.init(cryptoFramework.CryptoMode.DECRYPT_MODE, symKey, params);
       const decrypted: cryptoFramework.DataBlob = await cipher.update({ data: cipherBytes });
-      const tail: cryptoFramework.DataBlob = await cipher.doFinal(null);
-      const plainBytes: Uint8Array = AuthCrypto.concat(decrypted.data, tail.data);
+      // GCM 解密时 doFinal(null) 只校验并消费 authTag，返回值按文档为 null
+      const tail: cryptoFramework.DataBlob | null = await cipher.doFinal(null) as cryptoFramework.DataBlob | null;
+      const tailBytes: Uint8Array = tail === null || tail === undefined
+        ? new Uint8Array(0) : tail.data;
+      const plainBytes: Uint8Array = AuthCrypto.concat(decrypted.data, tailBytes);
       return utf8Decode(plainBytes);
     } catch (e) {
       throw new Error('口令错误或备份文件已损坏');
