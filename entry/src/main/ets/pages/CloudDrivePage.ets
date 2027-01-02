@@ -56,6 +56,10 @@ struct CloudDrivePage {
   @State loading: boolean = false;
   @State errorMsg: string = '';
   @State searchKeyword: string = '';
+  /** 文件列表长按进入多选下载 */
+  @State multiSelect: boolean = false;
+  @State selectedIds: string[] = [];
+  private selectGuardUntil: number = 0;
 
   // 弹窗控制（单 bindSheet 分流）
   @State showLogin: boolean = false;
@@ -104,6 +108,10 @@ struct CloudDrivePage {
               this.quotaCard()
             }
             this.toolbarRow()
+
+            if (this.multiSelect) {
+              this.multiSelectBar()
+            }
 
             if (this.loading) {
               Column({ space: 10 }) {
@@ -163,7 +171,7 @@ struct CloudDrivePage {
                       }
                       .width('100%')
                     }
-                  }, (item: ShareFile) => `${item.fid}_${item.name}_${item.size}`)
+                  }, (item: ShareFile) => `${item.fid}_${item.name}_${item.size}_${this.multiSelect ? (this.isFileSelected(item.fid) ? 'S' : 'U') : 'N'}`)
                 }
                 .width('100%')
                 .layoutWeight(1)
@@ -385,6 +393,81 @@ struct CloudDrivePage {
   }
 
   @Builder
+  fileSelectMark(selected: boolean) {
+    Column() {
+      if (selected) {
+        Column() {
+          SymbolGlyph($r('sys.symbol.checkmark'))
+            .fontSize(12)
+            .fontColor([Color.White])
+        }
+        .width(20)
+        .height(20)
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor(AppTheme.brand(this.isDark))
+        .borderRadius(10)
+      } else {
+        Column()
+          .width(20)
+          .height(20)
+          .borderRadius(10)
+          .border({ width: 1.5, color: AppTheme.textMuted(this.isDark) })
+      }
+    }
+    .width(24)
+    .height(24)
+    .justifyContent(FlexAlign.Center)
+  }
+
+  @Builder
+  multiSelectBar() {
+    Row({ space: 8 }) {
+      Text(`已选 ${this.selectedIds.length} 项`)
+        .fontSize(Type.cap)
+        .fontWeight(Weight.medium)
+        .fontColor(AppTheme.textPrimary(this.isDark))
+        .layoutWeight(1)
+
+      Button(this.allFilesSelected() ? '全不选' : '全选')
+        .fontSize(Type.cap)
+        .height(30)
+        .padding({ left: 10, right: 10 })
+        .backgroundColor(AppTheme.chipBg(this.isDark))
+        .fontColor(AppTheme.textPrimary(this.isDark))
+        .borderRadius(15)
+        .onClick(() => {
+          this.toggleAllFiles();
+        })
+
+      Button('下载')
+        .fontSize(Type.cap)
+        .height(30)
+        .padding({ left: 12, right: 12 })
+        .backgroundColor(this.selectedIds.length > 0
+          ? AppTheme.buttonBg(this.isDark) : AppTheme.chipBg(this.isDark))
+        .fontColor(this.selectedIds.length > 0 ? Color.White : AppTheme.textMuted(this.isDark))
+        .borderRadius(15)
+        .enabled(this.selectedIds.length > 0)
+        .onClick(() => {
+          this.downloadSelectedFiles();
+        })
+
+      Button('取消')
+        .fontSize(Type.cap)
+        .height(30)
+        .padding({ left: 10, right: 10 })
+        .backgroundColor(AppTheme.chipBg(this.isDark))
+        .fontColor(AppTheme.textSecondary(this.isDark))
+        .borderRadius(15)
+        .onClick(() => {
+          this.exitMultiSelect();
+        })
+    }
+    .width('100%')
+    .padding({ bottom: 2 })
+  }
+
+  @Builder
   fileRow(item: ShareFile) {
     Row({ space: 6 }) {
       Column() {
@@ -412,58 +495,90 @@ struct CloudDrivePage {
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
       .onClick(() => {
-        if (item.isDir) {
+        if (Date.now() < this.selectGuardUntil) {
+          return;
+        }
+        if (item.isDir && !this.multiSelect) {
           this.openDir(item);
         }
       })
 
-      // 文件夹直接点名称列进入，不再保留行尾「打开」箭头；文件仍保留下载按钮
-      if (!item.isDir) {
+      // 多选模式：文件显示选择器，文件夹和操作按钮隐藏；普通模式保持原有操作按钮
+      if (this.multiSelect) {
+        if (!item.isDir) {
+          this.fileSelectMark(this.isFileSelected(item.fid))
+        }
+      } else {
+        if (!item.isDir) {
+          Button() {
+            LineIcon({ name: 'download', iconSize: 16, tone: 'brand' })
+          }
+          .width(30)
+          .height(30)
+          .padding(0)
+          // 下载与重命名/删除统一为无背景图标按钮，避免只有下载按钮带底色
+          .backgroundColor(Color.Transparent)
+          .borderRadius(9)
+          .accessibilityText('下载文件')
+          .onClick(() => {
+            this.downloadPersonalFile(item);
+          })
+        }
+
         Button() {
-          LineIcon({ name: 'download', iconSize: 16, tone: 'brand' })
+          LineIcon({ name: 'edit', iconSize: 15, tone: 'muted' })
         }
         .width(30)
         .height(30)
         .padding(0)
-        // 下载与重命名/删除统一为无背景图标按钮，避免只有下载按钮带底色
         .backgroundColor(Color.Transparent)
         .borderRadius(9)
-        .accessibilityText('下载文件')
+        .accessibilityText('重命名')
         .onClick(() => {
-          this.downloadPersonalFile(item);
+          this.renameTarget = item;
+          this.renameInput = item.name;
+          this.showRename = true;
+        })
+
+        Button() {
+          LineIcon({ name: 'trash', iconSize: 15, tone: 'danger' })
+        }
+        .width(30)
+        .height(30)
+        .padding(0)
+        .backgroundColor(Color.Transparent)
+        .borderRadius(9)
+        .accessibilityText('删除')
+        .onClick(() => {
+          this.confirmDelete(item);
         })
       }
-
-      Button() {
-        LineIcon({ name: 'edit', iconSize: 15, tone: 'muted' })
-      }
-      .width(30)
-      .height(30)
-      .padding(0)
-      .backgroundColor(Color.Transparent)
-      .borderRadius(9)
-      .accessibilityText('重命名')
-      .onClick(() => {
-        this.renameTarget = item;
-        this.renameInput = item.name;
-        this.showRename = true;
-      })
-
-      Button() {
-        LineIcon({ name: 'trash', iconSize: 15, tone: 'danger' })
-      }
-      .width(30)
-      .height(30)
-      .padding(0)
-      .backgroundColor(Color.Transparent)
-      .borderRadius(9)
-      .accessibilityText('删除')
-      .onClick(() => {
-        this.confirmDelete(item);
-      })
     }
     .width('100%')
     .padding({ left: 14, right: 8, top: 12, bottom: 12 })
+    .opacity(this.multiSelect && item.isDir ? 0.45 : 1)
+    .onClick(() => {
+      if (Date.now() < this.selectGuardUntil) {
+        return;
+      }
+      if (this.multiSelect && !item.isDir) {
+        this.toggleFileSelect(item.fid);
+      }
+    })
+    .gesture(
+      LongPressGesture({ repeat: false })
+        .onAction(() => {
+          this.selectGuardUntil = Date.now() + 350;
+          if (item.isDir) {
+            return;
+          }
+          if (!this.multiSelect) {
+            this.enterMultiSelect(item.fid);
+          } else {
+            this.toggleFileSelect(item.fid);
+          }
+        })
+    )
   }
 
   @Builder
@@ -713,7 +828,106 @@ struct CloudDrivePage {
     return Math.min(100, Math.max(0, Math.round(this.quota.used / this.quota.total * 100)));
   }
 
+  private isFileSelected(fid: string): boolean {
+    return this.selectedIds.indexOf(fid) >= 0;
+  }
+
+  private enterMultiSelect(fid: string): void {
+    this.selectedIds = [fid];
+    this.multiSelect = true;
+  }
+
+  private toggleFileSelect(fid: string): void {
+    const idx: number = this.selectedIds.indexOf(fid);
+    if (idx >= 0) {
+      const next: string[] = this.selectedIds.slice(0);
+      next.splice(idx, 1);
+      this.selectedIds = next;
+    } else {
+      this.selectedIds = this.selectedIds.concat([fid]);
+    }
+  }
+
+  private exitMultiSelect(): void {
+    this.multiSelect = false;
+    this.selectedIds = [];
+  }
+
+  private selectableFiles(): ShareFile[] {
+    return this.filteredFiles().filter((f: ShareFile) => !f.isDir);
+  }
+
+  private allFilesSelected(): boolean {
+    const all: ShareFile[] = this.selectableFiles();
+    if (all.length === 0) {
+      return false;
+    }
+    for (let i: number = 0; i < all.length; i++) {
+      if (!this.isFileSelected(all[i].fid)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private toggleAllFiles(): void {
+    const all: ShareFile[] = this.selectableFiles();
+    if (all.length === 0) {
+      return;
+    }
+    if (this.allFilesSelected()) {
+      this.selectedIds = [];
+      return;
+    }
+    const ids: string[] = [];
+    for (let i: number = 0; i < all.length; i++) {
+      ids.push(all[i].fid);
+    }
+    this.selectedIds = ids;
+  }
+
+  private async downloadSelectedFiles(): Promise<void> {
+    const api = PersonalDriveRegistry.apiFor(this.activePlatform);
+    if (api === null || this.selectedIds.length === 0) {
+      return;
+    }
+    const selected: ShareFile[] = [];
+    for (let i: number = 0; i < this.files.length; i++) {
+      const f: ShareFile = this.files[i];
+      if (!f.isDir && this.isFileSelected(f.fid)) {
+        selected.push(f);
+      }
+    }
+    if (selected.length === 0) {
+      return;
+    }
+    this.exitMultiSelect();
+    const cookie: string = SettingsStore.get().getCookie(this.activePlatform);
+    promptAction.showToast({ message: `正在获取 ${selected.length} 个文件直链…` });
+    let ok: number = 0;
+    let failed: number = 0;
+    for (let i: number = 0; i < selected.length; i++) {
+      const item: ShareFile = selected[i];
+      try {
+        const entry = await api.getPersonalDownloadUrl(item.fid, cookie);
+        if (entry.size <= 0 && item.size > 0) {
+          entry.size = item.size;
+        }
+        const task = DownloadEngine.get().create(entry, item.name);
+        DownloadEngine.get().start(task.id);
+        ok++;
+      } catch (e) {
+        failed++;
+      }
+    }
+    promptAction.showToast({
+      message: failed === 0 ? `已加入下载队列 ${ok} 项` : `已加入 ${ok} 项，失败 ${failed} 项`
+    });
+  }
+
   private async loadCurrentDir(): Promise<void> {
+    this.multiSelect = false;
+    this.selectedIds = [];
     const logged: boolean = SettingsStore.get().getCookie(this.activePlatform).length > 0;
     this.loggedIn = logged;
     if (!logged) {

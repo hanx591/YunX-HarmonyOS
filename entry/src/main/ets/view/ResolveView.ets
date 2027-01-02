@@ -82,6 +82,10 @@ export struct ResolveView {
   @State showXunleiWeb: boolean = false;
   @State xunleiWebUrl: string = '';
   @State xunleiWebShareId: string = '';
+  /** 解析文件列表：长按文件进入多选下载 */
+  @State fileMultiSelect: boolean = false;
+  @State selectedFileIds: string[] = [];
+  private fileSelectGuardUntil: number = 0;
 
   aboutToAppear(): void {
     this.autoDetectClipboard();
@@ -194,6 +198,8 @@ export struct ResolveView {
         this.showDouyinWeb = false;
         this.showXunleiWeb = false;
         this.filesSheetClosing = false;
+        this.fileMultiSelect = false;
+        this.selectedFileIds = [];
         this.lastFilesDisappearAt = Date.now();
         this.clearInputFocus();
         if (this.pendingOpenBookmarks) {
@@ -744,6 +750,81 @@ export struct ResolveView {
 
   /** 解析结果弹窗：半屏，大号网盘标题 + 拉开间距的目录路径 + 紧凑文件列表 */
   @Builder
+  fileSelectMark(selected: boolean) {
+    Column() {
+      if (selected) {
+        Column() {
+          SymbolGlyph($r('sys.symbol.checkmark'))
+            .fontSize(12)
+            .fontColor([Color.White])
+        }
+        .width(20)
+        .height(20)
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor(AppTheme.brand(this.isDark))
+        .borderRadius(10)
+      } else {
+        Column()
+          .width(20)
+          .height(20)
+          .borderRadius(10)
+          .border({ width: 1.5, color: AppTheme.textMuted(this.isDark) })
+      }
+    }
+    .width(24)
+    .height(24)
+    .justifyContent(FlexAlign.Center)
+  }
+
+  @Builder
+  fileMultiSelectBar() {
+    Row({ space: 8 }) {
+      Text(`已选 ${this.selectedFileIds.length} 项`)
+        .fontSize(Type.cap)
+        .fontWeight(Weight.medium)
+        .fontColor(AppTheme.textPrimary(this.isDark))
+        .layoutWeight(1)
+
+      Button(this.allFilesSelected() ? '全不选' : '全选')
+        .fontSize(Type.cap)
+        .height(30)
+        .padding({ left: 10, right: 10 })
+        .backgroundColor(AppTheme.chipBg(this.isDark))
+        .fontColor(AppTheme.textPrimary(this.isDark))
+        .borderRadius(15)
+        .onClick(() => {
+          this.toggleAllFiles();
+        })
+
+      Button('下载')
+        .fontSize(Type.cap)
+        .height(30)
+        .padding({ left: 12, right: 12 })
+        .backgroundColor(this.selectedFileIds.length > 0
+          ? AppTheme.buttonBg(this.isDark) : AppTheme.chipBg(this.isDark))
+        .fontColor(this.selectedFileIds.length > 0 ? Color.White : AppTheme.textMuted(this.isDark))
+        .borderRadius(15)
+        .enabled(this.selectedFileIds.length > 0)
+        .onClick(() => {
+          this.downloadSelectedFiles();
+        })
+
+      Button('取消')
+        .fontSize(Type.cap)
+        .height(30)
+        .padding({ left: 10, right: 10 })
+        .backgroundColor(AppTheme.chipBg(this.isDark))
+        .fontColor(AppTheme.textSecondary(this.isDark))
+        .borderRadius(15)
+        .onClick(() => {
+          this.exitFileMultiSelect();
+        })
+    }
+    .width('100%')
+    .padding({ left: 24, right: 24, bottom: 10 })
+  }
+
+  @Builder
   filesSheet() {
     Column({ space: 0 }) {
       // 第一行：大图标 + 大字号网盘名 + 关闭
@@ -757,7 +838,11 @@ export struct ResolveView {
           .backgroundColor(AppTheme.chipBg(this.isDark))
           .borderRadius(9)
           .onClick(() => {
-            this.goBackDir();
+            if (this.fileMultiSelect) {
+              this.exitFileMultiSelect();
+            } else {
+              this.goBackDir();
+            }
           })
         }
         if (this.detail !== null || this.parsed !== null) {
@@ -781,6 +866,7 @@ export struct ResolveView {
         .backgroundColor(AppTheme.chipBg(this.isDark))
         .borderRadius(9)
         .onClick(() => {
+          this.exitFileMultiSelect();
           this.filesSheetClosing = true;
           this.showFiles = false;
         })
@@ -803,6 +889,10 @@ export struct ResolveView {
       }
       .width('100%')
       .padding({ left: 24, right: 24, top: 2, bottom: 14 })
+
+      if (this.fileMultiSelect) {
+        this.fileMultiSelectBar()
+      }
 
       Divider().color(AppTheme.divider(this.isDark)).strokeWidth(1)
 
@@ -837,13 +927,20 @@ export struct ResolveView {
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
                 .onClick(() => {
-                  // 文件夹直接点名称区域打开；文件没有行点击行为，下载仍走右侧按钮
-                  if (item.isDir) {
+                  if (Date.now() < this.fileSelectGuardUntil) {
+                    return;
+                  }
+                  // 文件夹直接点名称区域打开；多选状态下禁止进目录，避免误触
+                  if (item.isDir && !this.fileMultiSelect) {
                     this.openDir(item);
                   }
                 })
 
-                if (!item.isDir) {
+                if (this.fileMultiSelect) {
+                  if (!item.isDir) {
+                    this.fileSelectMark(this.isFileSelected(item.fid))
+                  }
+                } else if (!item.isDir) {
                   Button('下载')
                     .fontSize(Type.cap)
                     .height(28)
@@ -858,6 +955,29 @@ export struct ResolveView {
               }
               .width('100%')
               .padding({ left: 24, right: 24, top: 9, bottom: 9 })
+              .opacity(this.fileMultiSelect && item.isDir ? 0.45 : 1)
+              .onClick(() => {
+                if (Date.now() < this.fileSelectGuardUntil) {
+                  return;
+                }
+                if (this.fileMultiSelect && !item.isDir) {
+                  this.toggleFileSelect(item.fid);
+                }
+              })
+              .gesture(
+                LongPressGesture({ repeat: false })
+                  .onAction(() => {
+                    this.fileSelectGuardUntil = Date.now() + 350;
+                    if (item.isDir) {
+                      return;
+                    }
+                    if (!this.fileMultiSelect) {
+                      this.enterFileMultiSelect(item.fid);
+                    } else {
+                      this.toggleFileSelect(item.fid);
+                    }
+                  })
+              )
 
               if (index < this.files.length - 1) {
                 Divider().color(AppTheme.divider(this.isDark)).strokeWidth(1).margin({ left: 58 })
@@ -865,7 +985,7 @@ export struct ResolveView {
             }
             .width('100%')
           }
-        }, (item: ShareFile) => `${item.fid}_${this.files.length}`)
+        }, (item: ShareFile) => `${item.fid}_${this.files.length}_${this.fileMultiSelect ? (this.isFileSelected(item.fid) ? 'S' : 'U') : 'N'}`)
       }
       .width('100%')
       .layoutWeight(1)
@@ -1420,7 +1540,102 @@ export struct ResolveView {
     }
   }
 
+  private isFileSelected(fid: string): boolean {
+    return this.selectedFileIds.indexOf(fid) >= 0;
+  }
+
+  private enterFileMultiSelect(fid: string): void {
+    this.selectedFileIds = [fid];
+    this.fileMultiSelect = true;
+  }
+
+  private toggleFileSelect(fid: string): void {
+    const idx: number = this.selectedFileIds.indexOf(fid);
+    if (idx >= 0) {
+      const next: string[] = this.selectedFileIds.slice(0);
+      next.splice(idx, 1);
+      this.selectedFileIds = next;
+    } else {
+      this.selectedFileIds = this.selectedFileIds.concat([fid]);
+    }
+  }
+
+  private exitFileMultiSelect(): void {
+    this.fileMultiSelect = false;
+    this.selectedFileIds = [];
+  }
+
+  private selectableFiles(): ShareFile[] {
+    return this.files.filter((f: ShareFile) => !f.isDir);
+  }
+
+  private allFilesSelected(): boolean {
+    const all: ShareFile[] = this.selectableFiles();
+    if (all.length === 0) {
+      return false;
+    }
+    for (let i: number = 0; i < all.length; i++) {
+      if (!this.isFileSelected(all[i].fid)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private toggleAllFiles(): void {
+    const all: ShareFile[] = this.selectableFiles();
+    if (all.length === 0) {
+      return;
+    }
+    if (this.allFilesSelected()) {
+      this.selectedFileIds = [];
+      return;
+    }
+    const ids: string[] = [];
+    for (let i: number = 0; i < all.length; i++) {
+      ids.push(all[i].fid);
+    }
+    this.selectedFileIds = ids;
+  }
+
+  private async downloadSelectedFiles(): Promise<void> {
+    if (this.detail === null || this.busy || this.selectedFileIds.length === 0) {
+      return;
+    }
+    const selected: ShareFile[] = [];
+    for (let i: number = 0; i < this.files.length; i++) {
+      const f: ShareFile = this.files[i];
+      if (!f.isDir && this.isFileSelected(f.fid)) {
+        selected.push(f);
+      }
+    }
+    if (selected.length === 0) {
+      return;
+    }
+    this.exitFileMultiSelect();
+    let ok: number = 0;
+    let failed: number = 0;
+    for (let i: number = 0; i < selected.length; i++) {
+      const success: boolean = await this.downloadFile(selected[i]);
+      if (success) {
+        ok++;
+      } else {
+        failed++;
+      }
+      if (!this.showFiles) {
+        // 迅雷需要切到网页兜底时，后面的文件不再继续尝试；网页兜底提示已给出
+        return;
+      }
+    }
+    if (failed === 0) {
+      this.toast(`已加入下载队列 ${ok} 项`);
+    } else {
+      this.toast(`已加入 ${ok} 项，失败 ${failed} 项`);
+    }
+  }
+
   private async openDir(item: ShareFile): Promise<void> {
+    this.exitFileMultiSelect();
     if (this.detail === null || this.busy) {
       return;
     }
@@ -1469,13 +1684,13 @@ export struct ResolveView {
   }
 
   /** 解析页下载文件：取链 → 入队 → 直接开始（不用再去下载页手动点开始） */
-  private async downloadFile(item: ShareFile): Promise<void> {
+  private async downloadFile(item: ShareFile): Promise<boolean> {
     if (this.detail === null || this.busy) {
-      return;
+      return false;
     }
     const api = PlatformRegistry.apiFor(this.detail.platform);
     if (api === null) {
-      return;
+      return false;
     }
     this.busy = true;
     this.statusText = `正在获取 ${item.name} 的下载直链…`;
@@ -1493,6 +1708,7 @@ export struct ResolveView {
       // 没有后缀），真实文件名只有取链响应里才有（蓝奏的 inf、CDN 的 Content-Disposition）
       this.enqueue(entry, entry.name);
       this.statusText = '';
+      return true;
     } catch (e) {
       const err = e as Error;
       Log.warn(`取直链失败（${this.detail.platform}）：${err.message}`);
@@ -1509,6 +1725,7 @@ export struct ResolveView {
         this.statusText = `获取下载直链失败：${err.message}`;
         this.statusIsError = true;
       }
+      return false;
     } finally {
       this.busy = false;
     }
