@@ -21,8 +21,11 @@ interface BackupAccount {
   refreshToken?: string;
   deviceId?: string;
   captchaToken?: string;
+  authType?: string;
   appToken?: string;
   authorization?: string;
+  deviceSign?: string;
+  uuid?: string;
 }
 
 interface BackupRoot {
@@ -86,7 +89,8 @@ export class AuthBackup {
         continue;
       }
       const item: BackupAccount = {
-        platform: `video:${platform}`,
+        // Android 端 VideoPlatform 枚举名是大写（video:BILIBILI），云端备份按该名称恢复
+        platform: `video:${AuthBackup.videoBackupName(platform)}`,
         cookie: cookie
       };
       accounts.push(item);
@@ -162,6 +166,8 @@ export class AuthBackup {
       item.deviceId = parts.length > 1 ? parts[1] : '';
       item.captchaToken = parts.length > 2 ? parts[2] : '';
       item.refreshToken = parts.length > 3 ? parts[3] : '';
+      // Android 端网页登录通道标记：缺失会被误当成 App 通道，刷新 token 必失败
+      item.authType = 'webToken';
     } else if (platform === SharePlatform.PAN123) {
       const prefix: string = 'authorToken=';
       item.accessToken = cookie.startsWith(prefix) ? cookie.substring(prefix.length) : cookie;
@@ -169,8 +175,49 @@ export class AuthBackup {
       item.accessToken = cookie;
     } else if (platform === SharePlatform.ILANZOU) {
       item.appToken = cookie;
+    } else if (platform === SharePlatform.C139) {
+      const auth: string = AuthBackup.cookieValue(cookie, 'authorization');
+      if (auth.length > 0) {
+        item.authorization = auth;
+      }
     }
     return item;
+  }
+
+  private static cookieValue(cookie: string, key: string): string {
+    const prefix: string = `${key}=`;
+    const parts: string[] = cookie.split(';');
+    for (let i: number = 0; i < parts.length; i++) {
+      const kv: string = parts[i].trim();
+      if (kv.startsWith(prefix)) {
+        const value: string = kv.substring(prefix.length).trim();
+        if (value.length > 0) {
+          return value;
+        }
+      }
+    }
+    return '';
+  }
+
+  private static videoBackupName(platform: VideoPlatform): string {
+    switch (platform) {
+      case VideoPlatform.DOUYIN:
+        return 'DOUYIN';
+      case VideoPlatform.KUAISHOU:
+        return 'KUAISHOU';
+      case VideoPlatform.WEIBO:
+        return 'WEIBO';
+      case VideoPlatform.ACFUN:
+        return 'ACFUN';
+      case VideoPlatform.BILIBILI:
+        return 'BILIBILI';
+      case VideoPlatform.XHS:
+        return 'XHS';
+      case VideoPlatform.PIXIV:
+        return 'PIXIV';
+      default:
+        return `${platform}`.toUpperCase();
+    }
   }
 
   private static credentialOf(item: BackupAccount, platformName: string): string {
