@@ -243,7 +243,7 @@ export struct ProfileView {
       })
       Divider().color(AppTheme.divider(this.isDark)).strokeWidth(1)
       this.entryRow('shield', 'brand', 0, '备份与恢复',
-        '加密保存在本地', () => {
+        '登录状态加密保存在本地，换机可恢复', () => {
           router.pushUrl({ url: 'pages/AuthBackupPage' });
         })
       Divider().color(AppTheme.divider(this.isDark)).strokeWidth(1)
