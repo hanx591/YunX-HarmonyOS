@@ -94,6 +94,11 @@ interface TianyiCloudResp {
   data?: TianyiCloudData;
 }
 
+interface TianyiCredential {
+  cookie: string;
+  browserId: string;
+}
+
 class TianyiFileMeta {
   name: string = '';
   isDir: boolean = false;
@@ -134,7 +139,25 @@ export class TianyiApi implements NetdiskApi, PersonalDriveApi {
   }
 
   async checkLogin(cookie: string): Promise<boolean> {
-    return cookie.indexOf('COOKIE_LOGIN_USER') >= 0 || cookie.trim().length > 20;
+    const cred: TianyiCredential = TianyiApi.credentialOf(cookie);
+    return cred.cookie.indexOf('COOKIE_LOGIN_USER') >= 0 || cred.cookie.trim().length > 20;
+  }
+
+  /** 解析登录凭据：兼容纯 Cookie 与 {cookie,browserId} JSON 包装（Browser-Id 用于会话绑定） */
+  private static credentialOf(value: string): TianyiCredential {
+    const text: string = value.trim();
+    if (text.startsWith('{')) {
+      try {
+        const obj: TianyiCredential = JSON.parse(text) as TianyiCredential;
+        const cookie: string = typeof obj.cookie === 'string' ? obj.cookie : '';
+        const browserId: string = typeof obj.browserId === 'string' ? obj.browserId : '';
+        if (cookie.length > 0) {
+          return { cookie: cookie, browserId: browserId };
+        }
+      } catch (e) {
+      }
+    }
+    return { cookie: text, browserId: '' };
   }
 
   async resolveShare(shareId: string, pwd: string, cookie: string): Promise<ShareDetail> {
@@ -441,14 +464,18 @@ export class TianyiApi implements NetdiskApi, PersonalDriveApi {
   // ---------- 个人云盘请求层 ----------
 
   private cloudHeaders(cookie: string): Record<string, string> {
+    const cred: TianyiCredential = TianyiApi.credentialOf(cookie);
     const headers: Record<string, string> = {};
     headers['Accept'] = 'application/json;charset=UTF-8';
     headers['Sign-Type'] = '1';
     headers['User-Agent'] = TianyiApi.UA;
     headers['Referer'] = `${TianyiApi.BASE}/web/`;
     headers['Origin'] = TianyiApi.BASE;
-    if (cookie.trim().length > 0) {
-      headers['Cookie'] = cookie;
+    if (cred.cookie.trim().length > 0) {
+      headers['Cookie'] = cred.cookie;
+    }
+    if (cred.browserId.length > 0) {
+      headers['Browser-Id'] = cred.browserId;
     }
     return headers;
   }
@@ -670,13 +697,14 @@ export class TianyiApi implements NetdiskApi, PersonalDriveApi {
   }
 
   private headers(cookie: string): Record<string, string> {
+    const cred: TianyiCredential = TianyiApi.credentialOf(cookie);
     const h: Record<string, string> = {
       'User-Agent': TianyiApi.UA,
       'Referer': 'https://cloud.189.cn/',
       'Accept': 'application/json;charset=UTF-8'
     };
-    if (cookie.trim().length > 0) {
-      h['Cookie'] = cookie;
+    if (cred.cookie.trim().length > 0) {
+      h['Cookie'] = cred.cookie;
     }
     return h;
   }

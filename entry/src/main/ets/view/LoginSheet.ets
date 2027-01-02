@@ -88,6 +88,58 @@ const TIANYI_VIEWPORT_SCRIPT: string =
     `if (document.head) install(); else document.addEventListener('DOMContentLoaded', install, {once: true});` +
   `})();`;
 
+interface TianyiStoredCredential {
+  cookie: string;
+  browserId: string;
+}
+
+interface TianyiBrowserReadResult {
+  browserId?: string;
+}
+
+/**
+ * 天翼登录页会在请求头带 Browser-Id，账号接口依赖这个值做会话绑定；
+ * 没有它，个人云盘列表会返回 InvalidSessionKey。
+ * 在文档开始时挂 XHR/fetch 钩子，发现 Browser-Id 就写入同源 localStorage，登录跳转后仍可读回。
+ */
+const TIANYI_BROWSER_INSTALL_SCRIPT: string =
+  `(function(){` +
+    `var valid=function(v){return typeof v==='string'&&/^[A-Za-z0-9_-]{8,256}$/.test(v)?v:'';};` +
+    `var remember=function(v){v=valid(v);if(!v)return;try{window.__yunxTianyiBrowserId=v;}catch(e){}` +
+      `try{localStorage.setItem('__yunx_tianyi_browser_id',v);}catch(e){}};` +
+    `try{remember(localStorage.getItem('__yunx_tianyi_browser_id')||'');}catch(e){}` +
+    `var apiUrl=function(address){try{var u=new URL(address,location.href);` +
+      `return u.origin==='https://cloud.189.cn'&&!u.username&&!u.password&&u.pathname.indexOf('/api/')===0?u:null;}` +
+      `catch(e){return null;}};` +
+    `if(window.fetch){var of=window.fetch;window.fetch=function(input,init){try{` +
+      `var req=(typeof input==='string'||input instanceof URL)?String(input):(input&&input.url?String(input.url):'');` +
+      `if(apiUrl(req)){var h=new Headers((init&&init.headers)||(input&&input.headers));` +
+      `remember(h.get('Browser-Id'));}}catch(e){}return of.apply(this,arguments);};}` +
+    `if(window.XMLHttpRequest){var op=XMLHttpRequest.prototype.open;` +
+      `var sh=XMLHttpRequest.prototype.setRequestHeader;var sd=XMLHttpRequest.prototype.send;var urls=new WeakMap();` +
+      `XMLHttpRequest.prototype.open=function(m,u){try{urls.set(this,String(u));}catch(e){}return op.apply(this,arguments);};` +
+      `XMLHttpRequest.prototype.setRequestHeader=function(n,v){try{` +
+        `if(String(n).toLowerCase()==='browser-id'&&apiUrl(urls.get(this)||'')){remember(String(v));}}` +
+        `catch(e){}return sh.apply(this,arguments);};` +
+      `XMLHttpRequest.prototype.send=function(){return sd.apply(this,arguments);};}` +
+  `})();`;
+
+const TIANYI_BROWSER_READ_SCRIPT: string =
+  `(function(){try{` +
+    `var valid=function(v){return typeof v==='string'&&/^[A-Za-z0-9_-]{8,256}$/.test(v)?v:'';};` +
+    `var read=function(){` +
+      `var f=document.getElementById('udb_login');` +
+      `if(f&&f.src){try{var u=new URL(f.src,location.href);` +
+        `if(u.origin==='https://cloud.189.cn'&&u.pathname==='/api/portal/loginUrl.action'){` +
+          `var b=valid(u.searchParams.get('browserId'));if(b){` +
+            `try{localStorage.setItem('__yunx_tianyi_browser_id',b);}catch(e){}` +
+            `try{window.__yunxTianyiBrowserId=b;}catch(e){}return b;}}}catch(e){}}` +
+      `var v=valid(window.__yunxTianyiBrowserId||'');if(v)return v;` +
+      `try{return valid(localStorage.getItem('__yunx_tianyi_browser_id')||'');}catch(e){return '';}` +
+    `};` +
+    `return JSON.stringify({browserId:read()});` +
+  `}catch(e){return '';}})()`;
+
 @Component
 export struct LoginSheet {
   /** 要登录哪个平台（登录页、要抓的域、取令牌脚本都由 LoginProfiles 决定） */
@@ -204,11 +256,15 @@ export struct LoginSheet {
     if (this.platform !== SharePlatform.TIANYI) {
       return [];
     }
-    const item: ScriptItem = {
+    const viewport: ScriptItem = {
       script: TIANYI_VIEWPORT_SCRIPT,
       scriptRules: ['*']
     };
-    return [item];
+    const browserCapture: ScriptItem = {
+      script: TIANYI_BROWSER_INSTALL_SCRIPT,
+      scriptRules: ['*']
+    };
+    return [viewport, browserCapture];
   }
 
   @Builder
@@ -349,7 +405,14 @@ export struct LoginSheet {
     try {
       const cookie: string = await this.readCookies();
       const token: string = await this.readScriptValue();
-      const credential: string = token.length > 0 ? token : cookie;
+      let credential: string = token.length > 0 ? token : cookie;
+      if (this.platform === SharePlatform.TIANYI && cookie.length > 0) {
+        const browserId: string = await this.readTianyiBrowserId();
+        if (browserId.length > 0) {
+          const packed: TianyiStoredCredential = { cookie: cookie, browserId: browserId };
+          credential = JSON.stringify(packed);
+        }
+      }
       const logged: boolean = this.looksLoggedIn(credential, cookie);
       this.captured = logged;
 
@@ -442,6 +505,25 @@ export struct LoginSheet {
   }
 
   /** 执行 profile 里的取令牌脚本（123 / 迅雷这类登录态不在 Cookie 里的平台） */
+  /** 读取登录页抓到的天翼 Browser-Id；未捕获返回空串 */
+  private async readTianyiBrowserId(): Promise<string> {
+    try {
+      const raw: string = await this.controller.runJavaScript(TIANYI_BROWSER_READ_SCRIPT);
+      const text: string = LoginSheet.unquote(raw).trim();
+      if (text.length === 0) {
+        return '';
+      }
+      const parsed: TianyiBrowserReadResult = JSON.parse(text) as TianyiBrowserReadResult;
+      const id: string | undefined = parsed.browserId;
+      if (id === undefined || id === null || id.length < 8 || id.length > 256) {
+        return '';
+      }
+      return id;
+    } catch (e) {
+      return '';
+    }
+  }
+
   private async readScriptValue(): Promise<string> {
     if (this.profile.script.length === 0) {
       return '';

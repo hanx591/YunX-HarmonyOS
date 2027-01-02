@@ -26,6 +26,12 @@ interface BackupAccount {
   authorization?: string;
   deviceSign?: string;
   uuid?: string;
+  browserId?: string;
+}
+
+interface TianyiStoredCredential {
+  cookie?: string;
+  browserId?: string;
 }
 
 interface BackupRoot {
@@ -180,6 +186,24 @@ export class AuthBackup {
       if (auth.length > 0) {
         item.authorization = auth;
       }
+    } else if (platform === SharePlatform.TIANYI) {
+      // 鸿蒙端把天翼 Cookie 与 Browser-Id 打包成 JSON 存；备份时拆成平铺字段便于恢复
+      const rawCookie: string = cookie.trim();
+      if (rawCookie.startsWith('{')) {
+        try {
+          const stored: TianyiStoredCredential =
+            JSON.parse(rawCookie) as TianyiStoredCredential;
+          const realCookie: string = AuthBackup.textOf(stored.cookie);
+          const browserId: string = AuthBackup.textOf(stored.browserId);
+          if (realCookie.length > 0) {
+            item.cookie = realCookie;
+          }
+          if (browserId.length > 0) {
+            item.browserId = browserId;
+          }
+        } catch (e) {
+        }
+      }
     }
     return item;
   }
@@ -227,6 +251,14 @@ export class AuthBackup {
       const auth: string = AuthBackup.textOf(item.authorization);
       if (cookie.length > 0 && auth.length > 0 && cookie.indexOf('authorization=') < 0) {
         cookie = `${cookie}; authorization=${auth}`;
+      }
+      return cookie;
+    }
+    if (key === 'tianyi') {
+      const browserId: string = AuthBackup.textOf(item.browserId);
+      if (cookie.length > 0 && browserId.length > 0) {
+        const packed: TianyiStoredCredential = { cookie: cookie, browserId: browserId };
+        return JSON.stringify(packed);
       }
       return cookie;
     }
